@@ -1,0 +1,100 @@
+TRADE PROS AI - FULL GROK VERSION - SINGLE FILE
+==============================================
+Everything is in this one file. Each section is one file from the app.
+The line "===== FILE: <path> =====" starts a file; "===== END FILE =====" ends it.
+To use it: split the sections back out by those headers, keeping each file at its path.
+
+WHAT'S INSIDE
+- public/ - the Grok front-end exactly as built (mascot icon + "Trade Pros Ai" banner, no music).
+- api/ - the full backend: action API (auth, academy, admin, ai, content, demo, fieldos, referrals, verify, webhook), shared helpers, data, and the vendored libraries it needs.
+- vercel.json + package.json - deploy config.
+- Images (mascot.png, icons, og.jpg) and the database file (sql-wasm.wasm) are in here as base64 - decode them back to binary at the same path.
+
+WHAT A PASTE ALONE DOES NOT DO
+- Pasting this code does not make the app live or make it take payments by itself.
+- To go live it still needs: a deploy (Vercel), the secrets set on the server (BLOB_READ_WRITE_TOKEN, JWT_SECRET, STRIPE_WEBHOOK_SECRET), a webhook endpoint created in the Stripe Dashboard pointing at /api/webhook, and a real purchase to prove a payment unlocks.
+- The Stripe checkout links are in the code. No test or fake payment button is in here.
+
+ICON / LOGO
+- The mascot (public/mascot.png) carries the L.I.T logo on its right sleeve and the banner reads "Trade Pros Ai".
+- All icon sizes under public/icons/ are generated from that same mascot.
+
+==============================================
+
+===== FILE: api/_bridge/handlers.js (text, 37997 bytes) =====
+// TanStack server-function handlers for the Trade Pros Grok-compat bridge.
+//
+// Each handler is keyed by the full 64-hex stub id from the Grok bundles and
+// receives (ctx) where ctx = { data, context, req }. It returns one of the
+// lib response shapes: result(value) to resolve, okFail(message) to resolve
+// with {ok:false, error} for callers that check .ok, throwErr(message) to
+// make the caller throw with .message.
+//
+// Rules: no invented content, no invented prices, no invented results.
+// Where the real backend has no equivalent, the handler returns an honest
+// error saying so (and, where the app can still do the job another way —
+// e.g. checkout on the billing page — the message says how).
+
+const lib = require('./lib');
+const { result, okFail, throwErr, prodCall, prodMe, requireUser, prodThrow,
+  STRIPE, TRADES, LEVELS, ON_JOB_YEAR_GOAL, ON_JOB_TOTAL_GOAL } = lib;
+
+// ---------------------------------------------------------------------------
+// Small shared helpers
+// ---------------------------------------------------------------------------
+
+async function getState(req) {
+  const r = await prodCall(req, 'POST', '/api/academy', { action: 'state' });
+  if (r.status === 0) throw new Error('The production server could not be reached.');
+  if (r.status !== 200) {
+    const err = new Error((r.json && r.json.error) || 'Could not load academy state.');
+    err.status = r.status;
+    throw err;
+  }
+  return r.json;
+}
+
+async function getOverview(req) {
+  // Owner-only. Returns null (not an error) when the caller is not the owner.
+  const r = await prodCall(req, 'POST', '/api/admin', { action: 'overview' });
+  if (r.status === 200) return r.json;
+  return null;
+}
+
+async function getJobs(req) {
+  // Field OS only. Returns [] when the caller has no Field OS access.
+  const r = await prodCall(req, 'POST', '/api/fieldos', { action: 'jobs-list' });
+  if (r.status === 200 && r.json && Array.isArray(r.json.jobs)) return r.json.jobs;
+  return [];
+}
+
+// Map a real Field OS job to the shape the Grok ops shell / board reads.
+// The real backend has no trade, price, or package on a job: those fields
+// are omitted (the shell renders them blank) except price, which is 0 —
+// "no price recorded" — because the Tech view formats it with the money
+// formatter, which would render "$NaN" for undefined.
+function mapBoardJob(j) {
+  return {
+    id: j.id,
+    customer_name: j.customerName || '',
+    status: j.status,
+    address: j.address || '',
+    notes: j.title || '',
+    price: 0,
+    pos: 0,
+  };
+}
+
+// Partial dashboard / metrics record. Money fields are 0 because the real
+// backend keeps no books (no revenue, MRR, profit, or tax-reserve records
+// exist) — $0 means "nothing recorded", not a measured $0. Student counts
+// and hours are real; lists the backend does not keep are empty.
+async function partialStats(req, user) {
+  const ent = user.entitlements || {};
+  const isOwner = !!ent.owner;
+  let state = null;
+  try { state = await getState(req); } catch (e) { state = null; }
+  const overview = isOwner ? await getOverview(req) : null;
+  const jobs = ent.fieldos ? await getJobs(req) : [];
+
+  let students = 1;
